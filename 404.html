@@ -1,0 +1,17 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Page not found | Wassim Hardware</title>
+<style>body{font:1rem/1.5 system-ui,sans-serif;margin:3rem auto;width:min(30rem,100% - 2rem)}</style>
+</head>
+<body>
+<h1>Page not found</h1>
+<p>That address does not exist. <a id="home" href="/">Go to the shop</a></p>
+<script>
+// On GitHub Pages project sites the shop lives in a sub-folder.
+if (location.hostname.endsWith("github.io")) document.getElementById("home").href = "/" + location.pathname.split("/")[1] + "/";
+</script>
+</body>
+</html>
