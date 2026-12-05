@@ -40,7 +40,7 @@ Photos load from Wikimedia Commons. Many are stand-ins for the exact model and a
 
 ## Publish
 
-- **GitHub Pages:** Settings > Pages > Source "Deploy from a branch", branch `main`, folder `/ (root)`. The shop appears at https://daiwassim.github.io/wassim-hardware/
+- **GitHub Pages:** live at https://daiwassim.github.io/wassim-hardware/ and published from the `gh-pages` branch. To publish changes from `main`, run `git push origin main:gh-pages`.
 - **Vercel:** import the repository. No build settings are needed.
 
 The Archivo font is included under the SIL Open Font License (`assets/fonts/OFL.txt`).
