@@ -18,7 +18,16 @@ Double-click `index.html`, or:
 
     python3 -m http.server 8000
 
-## Change products or prices
+## Admin page
+
+Open `admin.html` (linked in the shop footer). Add, edit, copy, hide and delete products, change shop settings, preview your draft in the shop, then publish.
+
+- The admin page edits a draft that stays in your browser. Visitors never see it.
+- It cannot change the live shop without a GitHub token. Create a fine-grained token limited to this repository with Contents set to Read and write, paste it in the Publish box, and the page writes `assets/js/products.js` to `main` and `gh-pages`. The token is used once and never stored.
+- Without a token, use Download products.js and commit the file yourself.
+- There is no login and no order list: the site has no server. Orders arrive by email if you set an order email.
+
+## Change products or prices by hand
 
 Everything is in `assets/js/products.js`. When you change a price, update its `source` too.
 
@@ -36,7 +45,7 @@ Before selling for real you need a payment provider, legal notices, terms of sal
 
 Prices were collected from French shops and price trackers (mostly on 5 December 2026) and are a snapshot. Used graphics cards show a median asking price.
 
-Photos load from Wikimedia Commons. Many are stand-ins for the exact model and are labelled as such. Replace them with your own product photos before selling.
+Photos load from Wikimedia Commons. Products with no suitable free photo show a "Photo coming" tile. Many photos are stand-ins for the exact model and are labelled as such. Replace them with your own product photos before selling.
 
 ## Publish
 

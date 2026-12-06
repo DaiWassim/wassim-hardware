@@ -5,8 +5,24 @@
   const view = document.getElementById("view");
   const money = new Intl.NumberFormat("en-IE", { style: "currency", currency: "EUR" });
   const eur = n => money.format(n);
-  const byId = id => PRODUCTS.find(p => p.id === id);
-  const catById = id => CATEGORIES.find(c => c.id === id);
+
+  /* The catalogue is cleaned before use. In preview mode the admin page's unpublished draft replaces it. */
+  const CATS = CATEGORIES;
+  let INFO = Catalogue.normaliseShop(SHOP, SHOP);
+  let ITEMS = Catalogue.normalise(PRODUCTS, CATS);
+  let previewing = false;
+  if (Catalogue.draft.previewOn()) {
+    const d = Catalogue.draft.load();
+    if (d && Array.isArray(d.products)) {
+      ITEMS = Catalogue.normalise(d.products, CATS);
+      INFO = Catalogue.normaliseShop(d.shop, SHOP);
+      previewing = true;
+    }
+  }
+  ITEMS = ITEMS.filter(p => !p.hidden);
+
+  const byId = id => ITEMS.find(p => p.id === id);
+  const catById = id => CATS.find(c => c.id === id);
   const esc = s => String(s).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 
   /* Storage can be blocked in private windows, so every access is guarded. */
@@ -61,11 +77,15 @@
 
   /* Photos come from Wikimedia Commons unless a product has its own file. */
   const commons = (file, w) => "https://commons.wikimedia.org/wiki/Special:FilePath/" + file + "?width=" + w;
+  const hasPhoto = p => !!p.photo;
   const photoUrl = (p, w) => p.photo.src || commons(p.photo.file, w);
   function img(url, alt, eager) {
     return '<img src="' + esc(url) + '" alt="' + esc(alt) + '" ' + (eager ? "" : 'loading="lazy" ') + 'decoding="async" referrerpolicy="no-referrer">';
   }
-  const photoAlt = p => p.photo.exact ? p.name : "Stand-in photo for " + p.name + ", showing " + p.photo.shows;
+  const photoAlt = p => !p.photo ? p.name : p.photo.exact ? p.name : "Stand-in photo for " + p.name + ", showing " + p.photo.shows;
+  /* A product photo, or a plain tile when we do not have one yet. */
+  const photoBlock = (p, w, eager) => hasPhoto(p) ? img(photoUrl(p, w), photoAlt(p), eager)
+    : '<span class="nophoto soon" role="img" aria-label="' + esc(p.name) + ', no photo yet"><b>' + esc(p.brand) + "</b><span>Photo coming</span></span>";
   document.addEventListener("error", e => {
     const el = e.target;
     if (el.tagName !== "IMG") return;
@@ -79,8 +99,8 @@
 
   function card(p) {
     return '<article class="item">' +
-      '<a class="item-photo" href="#/product/' + p.id + '" tabindex="-1" aria-hidden="true">' + img(photoUrl(p, 640), photoAlt(p)) +
-      (p.photo.exact ? "" : '<span class="standin">Stand-in photo</span>') + "</a>" +
+      '<a class="item-photo" href="#/product/' + p.id + '" tabindex="-1" aria-hidden="true">' + photoBlock(p, 640) +
+      (!p.photo || p.photo.exact ? "" : '<span class="standin">Stand-in photo</span>') + "</a>" +
       '<div class="item-body">' +
       '<p class="item-meta">' + conditionTag(p) + "<span>" + esc(catById(p.category).one) + "</span></p>" +
       '<h3><a href="#/product/' + p.id + '">' + esc(p.name) + "</a></h3>" +
@@ -90,40 +110,48 @@
 
   /* ---------- Home ---------- */
   function home() {
-    const gpus = PRODUCTS.filter(p => p.category === "gpu").sort((a, b) => b.price - a.price);
-    const max = gpus[0].price;
+    const gpus = ITEMS.filter(p => p.category === "gpu").sort((a, b) => b.price - a.price);
+    const named = p => p.short || p.name;
+    const pickList = ids => ids.map(byId).filter(Boolean);
+    const picks = pickList(["logitech-g502-hero", "keychron-k4", "asus-xg27acs", "hyperx-cloud-iii"]);
+    const core = pickList(["ryzen-7-9800x3d", "msi-b850-tomahawk", "corsair-vengeance-32-cl30", "samsung-990-pro-2tb"]);
+    const star = gpus.find(hasPhoto) || gpus[0];
+    const max = gpus.length ? gpus[0].price : 0;
     const low = gpus[gpus.length - 1];
-    const picks = ["logitech-g502-hero", "keychron-k4", "asus-xg27acs", "hyperx-cloud-iii"].map(byId);
-    const core = ["ryzen-7-9800x3d", "msi-b850-tomahawk", "corsair-vengeance-32-cl30", "samsung-990-pro-2tb"].map(byId);
+
+    const intro = gpus.length > 1
+      ? "From a " + eur(low.price) + " " + (low.condition === "used" ? "second-hand " : "") + named(low) + " to a " + eur(max) + " " + named(gpus[0]) + ". Every price shows where and when it was checked."
+      : "Every price shows where and when it was checked.";
 
     view.innerHTML =
       '<section class="hero wrap">' +
       "<div class=\"hero-text\"><h1>Graphics cards and PC parts, with prices you can check</h1>" +
-      "<p>From a " + eur(low.price) + " second-hand " + low.short + " to a " + eur(max) + " " + gpus[0].short + ". Every price shows where and when it was checked.</p>" +
+      "<p>" + intro + "</p>" +
       '<p class="actions"><a class="btn" href="#/shop/gpu">Shop graphics cards</a><a class="btn ghost" href="#/build">Plan a full PC</a></p></div>' +
-      '<a class="hero-photo" href="#/product/' + gpus[0].id + '">' + img(photoUrl(gpus[0], 960), gpus[0].name, true) +
-      '<span class="hero-label"><b>' + esc(gpus[0].name) + "</b><span>" + eur(gpus[0].price) + "</span></span></a>" +
+      (star ? '<a class="hero-photo" href="#/product/' + star.id + '">' + photoBlock(star, 960, true) +
+        '<span class="hero-label"><b>' + esc(star.name) + "</b><span>" + eur(star.price) + "</span></span></a>" : "") +
       "</section>" +
 
-      '<section class="wrap ladder-section" aria-labelledby="ladder-title">' +
-      '<div class="section-head"><h2 id="ladder-title">Every GeForce card we carry, by price</h2>' +
+      (gpus.length ? '<section class="wrap ladder-section" aria-labelledby="ladder-title">' +
+      '<div class="section-head"><h2 id="ladder-title">Every graphics card we carry, by price</h2>' +
       "<p>The bar shows the price next to the most expensive card.</p></div>" +
       '<ol class="ladder">' + gpus.map(p =>
-        '<li><a class="ladder-name" href="#/product/' + p.id + '"><b>' + p.short + "</b><span>" + p.vram + "</span></a>" +
+        '<li><a class="ladder-name" href="#/product/' + p.id + '"><b>' + esc(named(p)) + "</b><span>" + esc([p.brand, p.vram].filter(Boolean).join(", ")) + "</span></a>" +
         conditionTag(p) +
         '<span class="bar" aria-hidden="true"><i class="' + p.condition + '" style="width:' + Math.max(p.price / max * 100, 1.5).toFixed(1) + '%"></i></span>' +
         '<strong class="price">' + eur(p.price) + "</strong>" +
         '<button class="btn small ghost" data-add="' + p.id + '" aria-label="Add ' + esc(p.name) + ' to cart">Add</button></li>'
-      ).join("") + "</ol></section>" +
+      ).join("") + "</ol></section>" : "") +
 
-      '<section class="wrap"><div class="section-head"><h2>Around the graphics card</h2><a href="#/shop">See all ' + PRODUCTS.length + " products</a></div>" +
-      '<div class="grid">' + core.map(card).join("") + "</div></section>" +
+      (core.length ? '<section class="wrap"><div class="section-head"><h2>Around the graphics card</h2><a href="#/shop">See all ' + ITEMS.length + " products</a></div>" +
+      '<div class="grid">' + core.map(card).join("") + "</div></section>" : "") +
 
-      '<section class="wrap"><div class="section-head"><h2>On your desk</h2><a href="#/shop/mouse">Browse mice</a></div>' +
-      '<div class="grid">' + picks.map(card).join("") + "</div></section>" +
+      (picks.length ? '<section class="wrap"><div class="section-head"><h2>On your desk</h2><a href="#/shop/mouse">Browse mice</a></div>' +
+      '<div class="grid">' + picks.map(card).join("") + "</div></section>" : "") +
 
-      '<section class="wrap note"><h2>Why some cards are second-hand</h2>' +
-      "<div><p>The RTX 30 series and the RTX 4070 cards are older models. We list them at the median price that sellers in France are asking for used ones, so you can tell a fair offer from an expensive one.</p>" +
+      '<section class="wrap note"><h2>' + (gpus.some(p => p.condition === "used") ? "Why some cards are second-hand" : "How prices are set") + "</h2>" +
+      "<div>" + (gpus.some(p => p.condition === "used")
+        ? "<p>The RTX 30 series and the RTX 4070 cards are older models. We list them at the median price that sellers in France are asking for used ones, so you can tell a fair offer from an expensive one.</p>" : "") +
       '<p>New parts are listed at a French retailer price on the date shown. Prices move quickly, memory and graphics cards most of all. <a href="#/about">How we price</a></p></div></section>';
   }
 
@@ -137,7 +165,7 @@
       max: q.get("max") || "",
       sort: q.get("sort") || "featured"
     };
-    let list = PRODUCTS.filter(p => !state.cat || p.category === state.cat);
+    let list = ITEMS.filter(p => !state.cat || p.category === state.cat);
     const brands = Array.from(new Set(list.map(p => p.brand))).sort((a, b) => a.localeCompare(b));
     if (state.q) {
       const words = state.q.toLowerCase().split(/\s+/).filter(Boolean);
@@ -158,9 +186,9 @@
 
     view.innerHTML =
       '<div class="wrap shop"><aside><h2 class="visually-hidden">Categories</h2><nav class="cats" aria-label="Categories">' +
-      [{ id: "", name: "All products" }].concat(CATEGORIES).map(c =>
+      [{ id: "", name: "All products" }].concat(CATS).map(c =>
         '<a href="#/shop' + (c.id ? "/" + c.id : "") + '"' + (c.id === state.cat && !state.q ? ' aria-current="page"' : "") + ">" + c.name +
-        "<span>" + PRODUCTS.filter(p => !c.id || p.category === c.id).length + "</span></a>").join("") +
+        "<span>" + ITEMS.filter(p => !c.id || p.category === c.id).length + "</span></a>").join("") +
       "</nav></aside><section>" +
       "<h1>" + esc(title) + "</h1>" +
       '<form class="filters" id="filters">' +
@@ -191,26 +219,27 @@
   function product(id) {
     const p = byId(id);
     if (!p) return notFound();
-    const photos = [p.photo.src || p.photo.file].concat(p.gallery || []);
-    const url = (f, w) => p.photo.src && f === p.photo.src ? f : commons(f, w);
-    const related = PRODUCTS.filter(x => x.category === p.category && x.id !== p.id).slice(0, 4);
+    const photos = hasPhoto(p) ? [p.photo.src || p.photo.file].concat(p.gallery || []) : [];
+    const url = (f, w) => p.photo && p.photo.src && f === p.photo.src ? f : commons(f, w);
+    const related = ITEMS.filter(x => x.category === p.category && x.id !== p.id).slice(0, 4);
 
     view.innerHTML =
       '<div class="wrap"><nav class="crumbs" aria-label="Breadcrumb"><a href="#/shop">Shop</a> / <a href="#/shop/' + p.category + '">' + catById(p.category).name + "</a></nav>" +
-      '<div class="product"><div class="gallery"><div class="main-photo" id="main-photo">' + img(url(photos[0], 1200), photoAlt(p), true) + "</div>" +
+      '<div class="product"><div class="gallery"><div class="main-photo" id="main-photo">' + (photos.length ? img(url(photos[0], 1200), photoAlt(p), true) : photoBlock(p)) + "</div>" +
       (photos.length > 1 ? '<div class="thumbs">' + photos.map((f, i) =>
         '<button type="button" data-photo="' + esc(url(f, 1200)) + '" aria-label="Show photo ' + (i + 1) + '"' + (i === 0 ? ' aria-pressed="true"' : ' aria-pressed="false"') + ">" + img(url(f, 200), "") + "</button>").join("") + "</div>" : "") +
-      (p.photo.exact ? "" : '<p class="photo-note">Stand-in photo: it shows ' + esc(p.photo.shows) + ", not necessarily the exact item sold.</p>") +
-      (p.photo.src ? "" : '<p class="photo-credit">Photo from <a href="https://commons.wikimedia.org/wiki/File:' + esc(p.photo.file) + '" target="_blank" rel="noopener">Wikimedia Commons</a>. Author and licence on that page.</p>') +
+      (!p.photo ? '<p class="photo-note">We do not have a photo of this exact product yet.</p>' : p.photo.exact ? "" : '<p class="photo-note">Stand-in photo: it shows ' + esc(p.photo.shows) + ", not necessarily the exact item sold.</p>") +
+      (!p.photo || p.photo.src ? "" : '<p class="photo-credit">Photo from <a href="https://commons.wikimedia.org/wiki/File:' + esc(p.photo.file) + '" target="_blank" rel="noopener">Wikimedia Commons</a>. Author and licence on that page.</p>') +
       "</div>" +
       '<div class="buy"><p class="item-meta">' + conditionTag(p) + "<span>" + esc(p.brand) + "</span></p>" +
       "<h1>" + esc(p.name) + "</h1><p>" + esc(p.summary) + "</p>" +
       '<p class="big-price">' + eur(p.price) + "</p>" +
       '<p class="source">' + (p.condition === "used" ? "Reference price from " : "Price seen at ") +
-      '<a href="' + esc(p.source.url) + '" target="_blank" rel="noopener">' + esc(p.source.label) + "</a>, " + esc(p.source.date) + ". " + esc(p.source.note) + "</p>" +
+      (p.source.url ? '<a href="' + esc(p.source.url) + '" target="_blank" rel="noopener">' + esc(p.source.label || "the seller") + "</a>" : esc(p.source.label || "the seller")) +
+      (p.source.date ? ", " + esc(p.source.date) : "") + ". " + esc(p.source.note) + "</p>" +
       '<form class="add-form" id="add-form"><label>Quantity<select name="qty">' + [1, 2, 3, 4, 5].map(n => "<option>" + n + "</option>").join("") + "</select></label>" +
       '<button class="btn" type="submit">Add to cart</button></form>' +
-      '<h2>Specifications</h2><table class="specs"><tbody>' + p.specs.map(s => '<tr><th scope="row">' + esc(s[0]) + "</th><td>" + esc(s[1]) + "</td></tr>").join("") + "</tbody></table>" +
+      (p.specs.length ? '<h2>Specifications</h2><table class="specs"><tbody>' + p.specs.map(s => '<tr><th scope="row">' + esc(s[0]) + "</th><td>" + esc(s[1]) + "</td></tr>").join("") + "</tbody></table>" : "") +
       "</div></div>" +
       (related.length ? '<div class="section-head"><h2>Compare with</h2></div><div class="grid">' + related.map(card).join("") + "</div>" : "") +
       "</div>";
@@ -241,9 +270,9 @@
     const get = s => b[s] ? byId(b[s]) : null;
     const cpu = get("cpu"), mb = get("motherboard"), ram = get("memory"), gpu = get("gpu"), psu = get("psu"), cooler = get("cooler");
     const out = [];
-    if (cpu && mb) out.push(cpu.socket === mb.socket ? ["ok", "Processor and motherboard both use socket " + cpu.socket + "."] : ["bad", "This processor needs socket " + cpu.socket + ", the board is " + mb.socket + "."]);
-    if (ram && mb) out.push(ram.ramType === mb.ramType ? ["ok", "The memory is " + ram.ramType + ", which the board accepts."] : ["bad", "The board takes " + mb.ramType + ", this memory is " + ram.ramType + "."]);
-    if (gpu && psu) out.push(psu.watts >= gpu.psuNeed ? ["ok", psu.watts + " W covers the " + gpu.psuNeed + " W advised for the " + gpu.short + "."] : ["bad", "The " + gpu.short + " wants at least " + gpu.psuNeed + " W. This supply gives " + psu.watts + " W."]);
+    if (cpu && mb && cpu.socket && mb.socket) out.push(cpu.socket === mb.socket ? ["ok", "Processor and motherboard both use socket " + cpu.socket + "."] : ["bad", "This processor needs socket " + cpu.socket + ", the board is " + mb.socket + "."]);
+    if (ram && mb && ram.ramType && mb.ramType) out.push(ram.ramType === mb.ramType ? ["ok", "The memory is " + ram.ramType + ", which the board accepts."] : ["bad", "The board takes " + mb.ramType + ", this memory is " + ram.ramType + "."]);
+    if (gpu && psu && gpu.psuNeed && psu.watts) { const n = gpu.short || gpu.name; out.push(psu.watts >= gpu.psuNeed ? ["ok", psu.watts + " W covers the " + gpu.psuNeed + " W advised for the " + n + "."] : ["bad", "The " + n + " wants at least " + gpu.psuNeed + " W. This supply gives " + psu.watts + " W."]); }
     if (cpu && !cooler) out.push(["warn", "This processor comes without a cooler. Add one."]);
     return out;
   }
@@ -253,10 +282,10 @@
 
     view.innerHTML =
       '<div class="wrap"><h1>Plan your PC</h1><p class="lead">Pick your parts. We check that the socket, memory type and power supply match. Case size and cooler height are worth checking by hand.</p>' +
-      '<p class="actions"><button class="btn ghost small" data-preset="mid">Start from a 1440p build</button><button class="btn ghost small" data-preset="top">Start from an RTX 5090 build</button></p>' +
+      '<p class="actions"><button class="btn ghost small" data-preset="mid">Start from a 1440p build</button><button class="btn ghost small" data-preset="top">Start from an RTX 5090 build</button><button class="btn ghost small" data-preset="intel">Start from an Intel build</button></p>' +
       '<div class="builder"><form id="build-form">' + SLOTS.map(([slot, label, core]) =>
         '<label class="slot"><span>' + label + (core ? "" : " (optional)") + '</span><select name="' + slot + '"><option value="">Not chosen</option>' +
-        PRODUCTS.filter(p => p.category === slot).map(p => '<option value="' + p.id + '"' + (b[slot] === p.id ? " selected" : "") + ">" + esc(p.name) + (p.condition === "used" ? " (second-hand)" : "") + ", " + eur(p.price) + "</option>").join("") +
+        ITEMS.filter(p => p.category === slot).map(p => '<option value="' + p.id + '"' + (b[slot] === p.id ? " selected" : "") + ">" + esc(p.name) + (p.condition === "used" ? " (second-hand)" : "") + ", " + eur(p.price) + "</option>").join("") +
         "</select></label>").join("") +
       '</form><aside class="summary" id="build-summary" aria-live="polite"></aside></div></div>';
 
@@ -292,9 +321,12 @@
     const base = { cpu: "ryzen-7-9800x3d", cooler: "noctua-nh-d15-g2", motherboard: "msi-b850-tomahawk", memory: "corsair-vengeance-32-cl30", storage: "samsung-990-pro-2tb", case: "fractal-pop-silent" };
     const presets = {
       mid: Object.assign({ gpu: "zotac-rtx-5070-solid", psu: "bequiet-pp13m-850" }, base),
-      top: Object.assign({ gpu: "palit-rtx-5090-gamerock", psu: "bequiet-pp13m-1000" }, base)
+      top: Object.assign({ gpu: "palit-rtx-5090-gamerock", psu: "bequiet-pp13m-1000" }, base),
+      intel: { cpu: "intel-core-i7-14700k", cooler: "arctic-liquid-freezer-iii-pro-360", motherboard: "msi-pro-z790-p-wifi", memory: "kingston-fury-beast-32-cl36", gpu: "sapphire-rx-9070-xt-pulse", storage: "samsung-990-evo-plus-1tb", psu: "corsair-rm750e-2025", case: "nzxt-h5-flow-2024" }
     };
     view.querySelectorAll("[data-preset]").forEach(btn => btn.addEventListener("click", () => apply(presets[btn.dataset.preset])));
+    /* A preset whose parts have been removed from the shop is hidden rather than left half empty. */
+    view.querySelectorAll("[data-preset]").forEach(btn => { if (!Object.keys(readBuild(presets[btn.dataset.preset])).length) btn.hidden = true; });
     paint();
   }
 
@@ -317,7 +349,7 @@
       return;
     }
     view.innerHTML = '<div class="wrap"><h1>Your cart</h1><div class="cart"><ul class="lines">' + lines.map(({ p, q }) =>
-      '<li><a class="line-photo" href="#/product/' + p.id + '" tabindex="-1" aria-hidden="true">' + img(photoUrl(p, 200), "") + "</a>" +
+      '<li><a class="line-photo" href="#/product/' + p.id + '" tabindex="-1" aria-hidden="true">' + (hasPhoto(p) ? img(photoUrl(p, 200), "") : photoBlock(p)) + "</a>" +
       '<div class="line-name"><a href="#/product/' + p.id + '">' + esc(p.name) + "</a><span>" + (p.condition === "used" ? "Second-hand, " : "") + eur(p.price) + " each</span></div>" +
       '<div class="stepper"><button type="button" data-qty="' + p.id + '" data-step="-1" aria-label="One less ' + esc(p.name) + '">−</button><span>' + q + "</span>" +
       '<button type="button" data-qty="' + p.id + '" data-step="1" aria-label="One more ' + esc(p.name) + '"' + (q >= 10 ? " disabled" : "") + ">+</button></div>" +
@@ -331,7 +363,7 @@
     if (!cartCount()) return cartView();
     const field = (name, label, type, auto, extra) => "<label>" + label + '<input name="' + name + '" type="' + type + '" autocomplete="' + auto + '" ' + (extra || "required") + "></label>";
     view.innerHTML = '<div class="wrap"><h1>Checkout</h1>' +
-      (SHOP.orderEmail ? "" : '<p class="demo">This shop is in demo mode. No order is sent, no payment is taken and what you type stays in this browser tab.</p>') +
+      (INFO.orderEmail ? "" : '<p class="demo">This shop is in demo mode. No order is sent, no payment is taken and what you type stays in this browser tab.</p>') +
       '<div class="cart"><form class="checkout" id="checkout-form">' +
       field("name", "Full name", "text", "name") + field("email", "Email", "email", "email") + field("phone", "Phone", "tel", "tel") +
       field("address", "Street address", "text", "street-address") + field("postcode", "Postcode", "text", "postal-code") + field("city", "City", "text", "address-level2") +
@@ -352,7 +384,7 @@
         .concat(cartLines().map(l => l.q + " x " + l.p.name + (l.p.condition === "used" ? " (second-hand)" : "") + ": " + eur(l.p.price * l.q)))
         .concat(["", "Total, VAT included: " + eur(cartTotal()), "", d.name, d.address, d.postcode + " " + d.city, d.country, d.email, d.phone, d.note ? "Note: " + d.note : ""])
         .join("\n").trim();
-      const mail = SHOP.orderEmail ? "mailto:" + SHOP.orderEmail + "?subject=" + encodeURIComponent("Order " + ref) + "&body=" + encodeURIComponent(text) : "";
+      const mail = INFO.orderEmail ? "mailto:" + INFO.orderEmail + "?subject=" + encodeURIComponent("Order " + ref) + "&body=" + encodeURIComponent(text) : "";
       view.innerHTML = '<div class="wrap narrow"><h1>Your order summary</h1>' +
         (mail ? "<p>One step left: send this order by email. We reply to confirm stock, delivery and payment.</p>"
           : '<p class="demo">Demo mode: this order has not been sent and nothing was charged.</p>') +
@@ -369,33 +401,35 @@
   /* ---------- Information pages ---------- */
   function about() {
     view.innerHTML = '<div class="wrap narrow prose"><h1>How we price</h1>' +
-      "<p>Prices are in euros and include VAT. They were collected from French shops and price trackers, mostly on " + SHOP.pricesChecked + ". Each product page links to its source and shows the date.</p>" +
+      "<p>Prices are in euros and include VAT. They were collected from French shops and price trackers, mostly on " + INFO.pricesChecked + ". Each product page links to its source and shows the date.</p>" +
       "<h2>New parts</h2><p>The price is one retailer's offer on the date shown, without delivery costs. It can change the same day.</p>" +
       "<h2>Second-hand cards</h2><p>The price is the median asking price from recent private listings. It is a guide to a fair price, not a promise that a particular card is in stock.</p>" +
       "<h2>Photos</h2><p>Photos are real photographs from Wikimedia Commons. Where we could not find the exact model, the photo is marked as a stand-in. <a href=\"#/photos\">Photo credits</a></p>" +
       "<h2>About this site</h2><p>This is a demonstration shop. Product names and brands belong to their owners. This shop is not affiliated with NVIDIA, AMD or any retailer named here.</p></div>";
   }
   function photos() {
-    const files = new Map();
-    PRODUCTS.forEach(p => [p.photo.file].concat(p.gallery || []).forEach(f => { if (f && !files.has(f)) files.set(f, p); }));
-    const entries = Array.from(files.keys());
+    const entries = [];
+    ITEMS.forEach(p => [p.photo && p.photo.file].concat(p.gallery || []).forEach(f => { if (f && entries.indexOf(f) < 0) entries.push(f); }));
     const nice = f => { try { return decodeURIComponent(f).replace(/_/g, " "); } catch (e) { return f; } };
     view.innerHTML = '<div class="wrap narrow prose"><h1>Photo credits</h1><p>All photos are loaded from Wikimedia Commons under their free licences. Follow a link for the original file and full licence terms.</p><ul class="credits">' +
       entries.map((f, i) => '<li><a href="https://commons.wikimedia.org/wiki/File:' + esc(f) + '" target="_blank" rel="noopener">' + esc(nice(f)) + '</a><span id="credit-' + i + '">Author and licence: see the file page</span></li>').join("") + "</ul></div>";
 
     const strip = html => { const d = new DOMParser().parseFromString(html || "", "text/html"); return d.body.textContent.trim(); };
     const key = s => nice(s).trim();
-    const api = "https://commons.wikimedia.org/w/api.php?action=query&format=json&origin=*&prop=imageinfo&iiprop=extmetadata&titles=" +
-      entries.map(f => encodeURIComponent("File:" + key(f))).join("|");
-    fetch(api).then(r => r.json()).then(data => {
-      Object.values((data.query && data.query.pages) || {}).forEach(page => {
-        const meta = page.imageinfo && page.imageinfo[0].extmetadata;
-        if (!meta) return;
-        const i = entries.findIndex(f => "File:" + key(f) === page.title);
-        const el = document.getElementById("credit-" + i);
-        if (el) el.textContent = [strip(meta.Artist && meta.Artist.value), strip(meta.LicenseShortName && meta.LicenseShortName.value)].filter(Boolean).join(", ");
-      });
-    }).catch(() => { /* the links above still carry the credit */ });
+    /* The Commons API takes at most 50 titles per request. */
+    for (let from = 0; from < entries.length; from += 40) {
+      const api = "https://commons.wikimedia.org/w/api.php?action=query&format=json&origin=*&prop=imageinfo&iiprop=extmetadata&titles=" +
+        entries.slice(from, from + 40).map(f => encodeURIComponent("File:" + key(f))).join("|");
+      fetch(api).then(r => r.json()).then(data => {
+        Object.values((data.query && data.query.pages) || {}).forEach(page => {
+          const meta = page.imageinfo && page.imageinfo[0].extmetadata;
+          if (!meta) return;
+          const i = entries.findIndex(f => "File:" + key(f) === page.title);
+          const el = document.getElementById("credit-" + i);
+          if (el) el.textContent = [strip(meta.Artist && meta.Artist.value), strip(meta.LicenseShortName && meta.LicenseShortName.value)].filter(Boolean).join(", ");
+        });
+      }).catch(() => { /* the links above still carry the credit */ });
+    }
   }
   function notFound() {
     view.innerHTML = '<div class="wrap empty"><h1>Page not found</h1><p>That address does not match anything in the shop.</p><a class="btn" href="#/">Back to the home page</a></div>';
@@ -420,7 +454,7 @@
     else notFound();
 
     const h = view.querySelector("h1");
-    document.title = page && h ? h.textContent + " | " + SHOP.name : SHOP.name + " | Graphics cards and PC parts";
+    document.title = page && h ? h.textContent + " | " + INFO.name : INFO.name + " | Graphics cards and PC parts";
     document.querySelectorAll(".mainnav a").forEach(a => {
       if (a.getAttribute("href") === "#" + path) a.setAttribute("aria-current", "page"); else a.removeAttribute("aria-current");
     });
@@ -454,5 +488,14 @@
   window.addEventListener("hashchange", route);
   window.addEventListener("storage", e => { if (e.key === "wh-cart") { cart = clean(store.get("wh-cart", {})); paintCount(); } });
   paintCount();
+  if (previewing) {
+    const bar = document.createElement("div");
+    bar.className = "preview-bar";
+    bar.setAttribute("role", "status");
+    bar.innerHTML = "<span>Previewing unpublished changes from the admin page. Visitors do not see this.</span>" +
+      '<a href="admin.html">Back to admin</a><button type="button" id="stop-preview">Stop previewing</button>';
+    document.body.insertBefore(bar, document.body.firstChild);
+    document.getElementById("stop-preview").addEventListener("click", () => { Catalogue.draft.setPreview(false); location.reload(); });
+  }
   route();
 })();
