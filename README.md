@@ -10,6 +10,8 @@ Plain HTML, CSS and JavaScript. No framework and nothing to build.
 - Product pages with specifications, price source and date
 - PC builder that checks socket, memory type and power supply
 - Cart saved in the browser, and a checkout form
+- Sold-out products stay listed with the price but cannot be added to the cart
+- Small, quiet animations (reduced motion is respected)
 - Works on phones
 
 ## Run it
@@ -18,14 +20,17 @@ Double-click `index.html`, or:
 
     python3 -m http.server 8000
 
-## Admin page
+## Managing products
 
-Open `admin.html` (linked in the shop footer). Add, edit, copy, hide and delete products, change shop settings, preview your draft in the shop, then publish.
+Open `admin.html` (linked in the shop footer) and sign in with a GitHub token.
 
-- The admin page edits a draft that stays in your browser. Visitors never see it.
-- It cannot change the live shop without a GitHub token. Create a fine-grained token limited to this repository with Contents set to Read and write, paste it in the Publish box, and the page writes `assets/js/products.js` to `main` and `gh-pages`. The token is used once and never stored.
-- Without a token, use Download products.js and commit the file yourself.
-- There is no login and no order list: the site has no server. Orders arrive by email if you set an order email.
+- The list shows every product with its photo, price, price date, stock and visibility. Change a price right in the list: the price date is set to today. Switch a product to sold out or hidden with one click. Select several rows to change them together.
+- Add a product or edit one in the editor. It shows the product card as customers will see it while you type.
+- Changes stay in your browser as a draft until you press Publish now. Preview opens the shop with the draft. Discard goes back to the live shop.
+- Publish writes `assets/js/products.js` to `main` and `gh-pages` through GitHub. Create a fine-grained token limited to this repository with Contents set to Read and write. The token is held in memory, or in this tab only if you tick the box, and is never saved to disk.
+- Without a token, download `products.js` and commit it yourself.
+- There is no order list, because the site has no server. Orders arrive by email if you set an order email in the shop settings.
+- Anyone can open the admin page, but only the owner of the repository can publish, because GitHub checks the token.
 
 ## Change products or prices by hand
 

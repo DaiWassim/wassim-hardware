@@ -67,6 +67,7 @@
     const ramType = text(raw.ramType, 10); if (ramType) p.ramType = ramType;
     ["power", "psuNeed", "watts"].forEach(k => { const n = Math.round(Number(raw[k])); if (n > 0 && n < 5000) p[k] = n; });
     if (raw.hidden === true) p.hidden = true;
+    if (raw.soldOut === true) p.soldOut = true;
     return p;
   }
 
@@ -99,7 +100,7 @@
       "  Each product: id, category, brand, condition (new or used), name, price in euros with VAT,",
       "  summary, specs, source {label, url, date, note}, photo {file or src, exact, shows}.",
       "  Photos: file = a Wikimedia Commons file name, src = your own image (https address or assets/img/...).",
-      "  Set hidden: true to keep a product here without showing it in the shop.",
+      "  Set hidden: true to keep a product here without showing it in the shop, soldOut: true to show it as sold out.",
       "*/",
       ""
     ].join("\n");

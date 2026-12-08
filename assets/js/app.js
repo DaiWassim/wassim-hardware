@@ -43,7 +43,7 @@
     if (raw && typeof raw === "object") {
       Object.keys(raw).forEach(id => {
         const q = Math.floor(Number(raw[id]));
-        if (byId(id) && q > 0) out[id] = Math.min(q, 10);
+        if (byId(id) && !byId(id).soldOut && q > 0) out[id] = Math.min(q, 10);
       });
     }
     return out;
@@ -53,8 +53,11 @@
   const cartTotal = () => Math.round(cartLines().reduce((s, l) => s + l.p.price * l.q, 0) * 100) / 100;
   function saveCart() { store.set("wh-cart", cart); paintCount(); }
   function addToCart(id, qty) {
+    const p = byId(id);
+    if (!p || p.soldOut) return false;
     cart[id] = Math.min((cart[id] || 0) + (qty || 1), 10);
     saveCart();
+    return true;
   }
   function setQty(id, q) {
     if (q <= 0) delete cart[id]; else cart[id] = Math.min(q, 10);
@@ -100,12 +103,12 @@
   function card(p) {
     return '<article class="item">' +
       '<a class="item-photo" href="#/product/' + p.id + '" tabindex="-1" aria-hidden="true">' + photoBlock(p, 640) +
-      (!p.photo || p.photo.exact ? "" : '<span class="standin">Stand-in photo</span>') + "</a>" +
+      (!p.photo || p.photo.exact ? "" : '<span class="standin">Stand-in photo</span>') + (p.soldOut ? '<span class="soldout">Sold out</span>' : "") + "</a>" +
       '<div class="item-body">' +
       '<p class="item-meta">' + conditionTag(p) + "<span>" + esc(catById(p.category).one) + "</span></p>" +
       '<h3><a href="#/product/' + p.id + '">' + esc(p.name) + "</a></h3>" +
       '<div class="item-buy"><strong class="price">' + eur(p.price) + "</strong>" +
-      '<button class="btn small" data-add="' + p.id + '">Add to cart</button></div></div></article>';
+      (p.soldOut ? '<button class="btn small" disabled>Sold out</button>' : '<button class="btn small" data-add="' + p.id + '">Add to cart</button>') + "</div></div></article>";
   }
 
   /* ---------- Home ---------- */
@@ -140,7 +143,7 @@
         conditionTag(p) +
         '<span class="bar" aria-hidden="true"><i class="' + p.condition + '" style="width:' + Math.max(p.price / max * 100, 1.5).toFixed(1) + '%"></i></span>' +
         '<strong class="price">' + eur(p.price) + "</strong>" +
-        '<button class="btn small ghost" data-add="' + p.id + '" aria-label="Add ' + esc(p.name) + ' to cart">Add</button></li>'
+        (p.soldOut ? '<span class="out-label">Sold out</span>' : '<button class="btn small ghost" data-add="' + p.id + '" aria-label="Add ' + esc(p.name) + ' to cart">Add</button>') + "</li>"
       ).join("") + "</ol></section>" : "") +
 
       (core.length ? '<section class="wrap"><div class="section-head"><h2>Around the graphics card</h2><a href="#/shop">See all ' + ITEMS.length + " products</a></div>" +
@@ -153,6 +156,8 @@
       "<div>" + (gpus.some(p => p.condition === "used")
         ? "<p>The RTX 30 series and the RTX 4070 cards are older models. We list them at the median price that sellers in France are asking for used ones, so you can tell a fair offer from an expensive one.</p>" : "") +
       '<p>New parts are listed at a French retailer price on the date shown. Prices move quickly, memory and graphics cards most of all. <a href="#/about">How we price</a></p></div></section>';
+    Motion.bars(view);
+    Motion.cards(view);
   }
 
   /* ---------- Shop ---------- */
@@ -202,6 +207,7 @@
         : '<div class="empty"><p>Nothing matches these filters.</p><a class="btn" href="#/shop">Clear and show everything</a></div>') +
       "</section></div>";
 
+    Motion.cards(view);
     document.getElementById("filters").addEventListener("submit", e => e.preventDefault());
     document.getElementById("filters").addEventListener("change", e => {
       const data = new FormData(e.currentTarget);
@@ -237,18 +243,23 @@
       '<p class="source">' + (p.condition === "used" ? "Reference price from " : "Price seen at ") +
       (p.source.url ? '<a href="' + esc(p.source.url) + '" target="_blank" rel="noopener">' + esc(p.source.label || "the seller") + "</a>" : esc(p.source.label || "the seller")) +
       (p.source.date ? ", " + esc(p.source.date) : "") + ". " + esc(p.source.note) + "</p>" +
-      '<form class="add-form" id="add-form"><label>Quantity<select name="qty">' + [1, 2, 3, 4, 5].map(n => "<option>" + n + "</option>").join("") + "</select></label>" +
-      '<button class="btn" type="submit">Add to cart</button></form>' +
+      (p.soldOut ? '<p class="soldout-note"><b>Sold out for now.</b> The price stays listed so you can compare it.</p>'
+        : '<form class="add-form" id="add-form"><label>Quantity<select name="qty">' + [1, 2, 3, 4, 5].map(n => "<option>" + n + "</option>").join("") + "</select></label>" +
+          '<button class="btn" type="submit">Add to cart</button></form>') +
       (p.specs.length ? '<h2>Specifications</h2><table class="specs"><tbody>' + p.specs.map(s => '<tr><th scope="row">' + esc(s[0]) + "</th><td>" + esc(s[1]) + "</td></tr>").join("") + "</tbody></table>" : "") +
       "</div></div>" +
       (related.length ? '<div class="section-head"><h2>Compare with</h2></div><div class="grid">' + related.map(card).join("") + "</div>" : "") +
       "</div>";
 
-    document.getElementById("add-form").addEventListener("submit", e => {
+    const form = document.getElementById("add-form");
+    if (form) form.addEventListener("submit", e => {
       e.preventDefault();
-      addToCart(p.id, Number(new FormData(e.currentTarget).get("qty")));
+      if (!addToCart(p.id, Number(new FormData(e.currentTarget).get("qty")))) return;
+      Motion.fly(form.querySelector("button"));
+      Motion.added(form.querySelector("button"));
       toast("Added to cart. <a href=\"#/cart\">View cart</a>");
     });
+    Motion.cards(view);
     view.querySelectorAll("[data-photo]").forEach(b => b.addEventListener("click", () => {
       view.querySelectorAll("[data-photo]").forEach(x => x.setAttribute("aria-pressed", String(x === b)));
       document.getElementById("main-photo").innerHTML = img(b.dataset.photo, photoAlt(p), true);
@@ -285,27 +296,34 @@
       '<p class="actions"><button class="btn ghost small" data-preset="mid">Start from a 1440p build</button><button class="btn ghost small" data-preset="top">Start from an RTX 5090 build</button><button class="btn ghost small" data-preset="intel">Start from an Intel build</button></p>' +
       '<div class="builder"><form id="build-form">' + SLOTS.map(([slot, label, core]) =>
         '<label class="slot"><span>' + label + (core ? "" : " (optional)") + '</span><select name="' + slot + '"><option value="">Not chosen</option>' +
-        ITEMS.filter(p => p.category === slot).map(p => '<option value="' + p.id + '"' + (b[slot] === p.id ? " selected" : "") + ">" + esc(p.name) + (p.condition === "used" ? " (second-hand)" : "") + ", " + eur(p.price) + "</option>").join("") +
+        ITEMS.filter(p => p.category === slot).map(p => '<option value="' + p.id + '"' + (b[slot] === p.id ? " selected" : "") + ">" + esc(p.name) + (p.condition === "used" ? " (second-hand)" : "") + (p.soldOut ? " (sold out)" : "") + ", " + eur(p.price) + "</option>").join("") +
         "</select></label>").join("") +
       '</form><aside class="summary" id="build-summary" aria-live="polite"></aside></div></div>';
 
+    let lastTotal = Object.values(b).map(byId).reduce((s, p) => s + p.price, 0);
     function paint() {
       const items = Object.values(b).map(byId);
       const total = items.reduce((s, p) => s + p.price, 0);
       const missing = SLOTS.filter(([s, , core]) => core && !b[s]).map(([, l]) => l.toLowerCase());
       const list = checks(b);
       const broken = list.some(c => c[0] === "bad");
+      const out = items.filter(p => p.soldOut);
+      const shown = lastTotal;
+      lastTotal = total;
       document.getElementById("build-summary").innerHTML =
         "<h2>Your build</h2>" +
-        '<p class="big-price">' + eur(total) + "</p>" +
+        '<p class="big-price"><span class="visually-hidden">' + eur(total) + '</span><span aria-hidden="true" data-v="' + shown + '">' + eur(shown) + "</span></p>" +
         "<p>" + items.length + (items.length === 1 ? " part chosen" : " parts chosen") + "</p>" +
         (list.length ? '<ul class="checks">' + list.map(c => '<li class="' + c[0] + '"><b>' + (c[0] === "ok" ? "Fits" : c[0] === "bad" ? "Problem" : "Note") + "</b> " + esc(c[1]) + "</li>").join("") + "</ul>" : "<p>Compatibility checks appear here as you choose.</p>") +
         (missing.length && items.length ? '<p class="missing">Still missing: ' + missing.join(", ") + ".</p>" : "") +
-        '<button class="btn" id="build-add"' + (!items.length || broken ? " disabled" : "") + ">Add build to cart</button>" +
+        '<button class="btn" id="build-add"' + (!items.length || broken || out.length ? " disabled" : "") + ">Add build to cart</button>" +
         (broken ? "<p>Fix the problem above to add this build.</p>" : "") +
+        (out.length ? "<p>Sold out right now: " + out.map(p => esc(p.short || p.name)).join(", ") + ". Choose another part to add this build.</p>" : "") +
         '<button class="btn ghost" id="build-share"' + (items.length ? "" : " disabled") + ">Copy link to this build</button>";
+      Motion.count(document.querySelector("#build-summary [data-v]"), total, eur);
       document.getElementById("build-add").addEventListener("click", () => {
         Object.values(b).forEach(id => addToCart(id, 1));
+        Motion.bump();
         toast("Build added to cart. <a href=\"#/cart\">View cart</a>");
       });
       document.getElementById("build-share").addEventListener("click", () => copy(location.href.split("#")[0] + "#/build?" + new URLSearchParams(b), "Link copied"));
@@ -461,23 +479,39 @@
     if (page !== "shop" || !q.get("q")) document.getElementById("search-input").value = "";
     else document.getElementById("search-input").value = q.get("q");
     if (!keepScroll && !first) { window.scrollTo(0, 0); view.focus({ preventScroll: true }); }
+    if (!keepScroll) Motion.page();
     keepScroll = false;
     first = false;
   }
 
   document.addEventListener("click", e => {
     const add = e.target.closest("[data-add]");
-    if (add) { addToCart(add.dataset.add, 1); toast(esc(byId(add.dataset.add).name) + " added. <a href=\"#/cart\">View cart</a>"); return; }
+    if (add) {
+      if (!addToCart(add.dataset.add, 1)) return;
+      Motion.fly(add);
+      Motion.added(add);
+      toast(esc(byId(add.dataset.add).name) + " added. <a href=\"#/cart\">View cart</a>");
+      return;
+    }
     const step = e.target.closest("[data-qty]");
     if (step) {
       const id = step.dataset.qty, dir = step.dataset.step;
       setQty(id, (cart[id] || 0) + Number(dir)); cartView();
       const again = view.querySelector('[data-qty="' + id + '"][data-step="' + dir + '"]');
       if (again) again.focus(); else view.focus({ preventScroll: true });
+      const now = view.querySelector('[data-qty="' + id + '"]');
+      if (now) Motion.flash(now.closest("li").querySelector(".price"));
+      Motion.flash(view.querySelector(".grand dd"));
       return;
     }
     const rm = e.target.closest("[data-remove]");
-    if (rm) { setQty(rm.dataset.remove, 0); cartView(); view.focus({ preventScroll: true }); }
+    if (rm) {
+      setQty(rm.dataset.remove, 0);
+      Motion.collapse(rm.closest("li"), () => {
+        if (location.hash.indexOf("#/cart") !== 0) return; /* the visitor already moved on */
+        cartView(); view.focus({ preventScroll: true }); Motion.flash(view.querySelector(".grand dd"));
+      });
+    }
     if (e.target.closest(".skip")) { e.preventDefault(); view.focus(); }
   });
   document.getElementById("search").addEventListener("submit", e => {

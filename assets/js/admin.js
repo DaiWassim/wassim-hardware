@@ -1,4 +1,7 @@
-/* Shop admin. Edits a draft of the catalogue in this browser, then publishes it to GitHub or hands you the file. */
+/*
+  Product manager. Sign in with a GitHub token, change products, then publish.
+  Changes are kept as a draft in this browser until they are published, so nothing goes live by accident.
+*/
 (function () {
   "use strict";
 
@@ -9,10 +12,13 @@
   const money = new Intl.NumberFormat("en-IE", { style: "currency", currency: "EUR" });
   const catName = id => (CATS.find(c => c.id === id) || {}).one || id;
   const today = () => new Date().toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric" });
+  const commons = (file, w) => "https://commons.wikimedia.org/wiki/Special:FilePath/" + file + "?width=" + w;
+  const photoSrc = (p, w) => !p.photo ? "" : p.photo.src || commons(p.photo.file, w);
 
   const published = { shop: Catalogue.normaliseShop(SHOP, SHOP), products: Catalogue.normalise(PRODUCTS, CATS) };
   let state = loadState();
-  const ui = { q: "", cat: "", attention: false };
+  const ui = { q: "", cat: "", status: "", sort: "shop", picked: new Set() };
+  let publishing = false;
 
   function loadState() {
     const d = Catalogue.draft.load();
@@ -20,6 +26,80 @@
       return { shop: Catalogue.normaliseShop(d.shop, SHOP), products: Catalogue.normalise(d.products, CATS) };
     }
     return { shop: clone(published.shop), products: clone(published.products) };
+  }
+
+  /* ---------- Sign-in. The token lives in memory, or in this tab only if the box is ticked. ---------- */
+  const SESSION = "wh-admin-session";
+  let session = null;
+  try { session = JSON.parse(sessionStorage.getItem(SESSION)); } catch (e) { session = null; }
+  if (!session || typeof session.token !== "string" || !session.token) session = null;
+
+  const api = (path, token, init) => {
+    init = init || {};
+    return fetch("https://api.github.com" + path, Object.assign({}, init, {
+      headers: Object.assign({ Authorization: "Bearer " + token, Accept: "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28" }, init.headers)
+    }));
+  };
+
+  function explain(status) {
+    if (status === 401) return "GitHub did not accept the token. Check that you copied all of it and that it has not expired.";
+    if (status === 403) return "This token is not allowed to write to the repository. It needs Contents set to Read and write.";
+    if (status === 404) return "GitHub cannot find that repository or file, or the token has no access to it.";
+    return "GitHub answered with an error (" + status + ").";
+  }
+
+  async function verify(owner, repo, token) {
+    const r = await api("/repos/" + encodeURIComponent(owner) + "/" + encodeURIComponent(repo), token);
+    if (!r.ok) throw new Error(explain(r.status));
+    const info = await r.json();
+    if (info.permissions && info.permissions.push === false) throw new Error("This token can read the repository but not change it. Give it Contents: Read and write.");
+    let login = owner;
+    try { const u = await api("/user", token); if (u.ok) login = (await u.json()).login || owner; } catch (e) { /* the name is only a greeting */ }
+    return login;
+  }
+
+  function signInScreen(notice) {
+    let last = { owner: "DaiWassim", repo: "wassim-hardware" };
+    try { last = Object.assign(last, JSON.parse(localStorage.getItem("wh-admin-repo")) || {}); } catch (e) { /* defaults */ }
+    root.innerHTML =
+      '<div class="signin"><h1>Manage products</h1>' +
+      '<p class="lead">Sign in to add products, change prices, mark items sold out and publish the changes to the shop.</p>' +
+      '<form id="signin-form" class="stack" autocomplete="off">' +
+      '<div class="two"><label>GitHub account<input name="owner" value="' + esc(last.owner) + '" required pattern="[A-Za-z0-9\\-]+"></label>' +
+      '<label>Repository<input name="repo" value="' + esc(last.repo) + '" required pattern="[A-Za-z0-9._\\-]+"></label></div>' +
+      '<label>GitHub token<input name="token" type="password" autocomplete="off" spellcheck="false" required></label>' +
+      '<label class="check"><input type="checkbox" name="stay" checked> Keep me signed in until I close this tab</label>' +
+      '<p class="form-error" id="signin-error" role="alert">' + esc(notice || "") + "</p>" +
+      '<button class="btn" type="submit" id="signin-btn">Sign in</button></form>' +
+      '<details class="help"><summary>How do I get a token?</summary><ol class="steps">' +
+      '<li><a href="https://github.com/settings/personal-access-tokens/new" target="_blank" rel="noopener">Open GitHub\'s token page</a> and sign in.</li>' +
+      "<li>Under Repository access, choose Only select repositories, then pick this shop's repository.</li>" +
+      "<li>Under Permissions, set Contents to Read and write.</li>" +
+      "<li>Create the token and paste it above. GitHub shows it only once, so keep a copy somewhere safe.</li></ol></details>" +
+      '<p class="muted">This page only works for the owner of the repository. The token goes to GitHub and nowhere else. It is never written to disk: it stays in memory, or in this tab only if you tick the box above.</p></div>';
+    const f = document.getElementById("signin-form");
+    f.addEventListener("submit", async e => {
+      e.preventDefault();
+      const err = document.getElementById("signin-error"), btn = document.getElementById("signin-btn");
+      const owner = f.owner.value.trim(), repo = f.repo.value.trim(), token = f.token.value.trim();
+      err.textContent = ""; btn.disabled = true; btn.textContent = "Checking...";
+      try {
+        const login = await verify(owner, repo, token);
+        session = { token: token, owner: owner, repo: repo, login: login };
+        try { localStorage.setItem("wh-admin-repo", JSON.stringify({ owner: owner, repo: repo })); } catch (x) { /* not important */ }
+        try { if (f.stay.checked) sessionStorage.setItem(SESSION, JSON.stringify(session)); } catch (x) { /* memory only then */ }
+        render();
+      } catch (x) {
+        err.textContent = x instanceof TypeError ? "Could not reach GitHub. Check your connection and try again." : x.message;
+        btn.disabled = false; btn.textContent = "Sign in";
+      }
+    });
+    f.token.focus();
+  }
+  function signOut(notice) {
+    session = null;
+    try { sessionStorage.removeItem(SESSION); } catch (e) { /* nothing stored */ }
+    signInScreen(notice);
   }
 
   /* ---------- Draft bookkeeping ---------- */
@@ -35,8 +115,17 @@
   function persist() {
     if (changes().total) Catalogue.draft.save({ shop: state.shop, products: state.products });
     else Catalogue.draft.clear();
-    paintStatus();
-    paintList();
+    paintStats(); paintBar(); paintTable();
+  }
+  /* Every change goes through here so a product always has the same shape as the published ones. */
+  function setProduct(old, mutate) {
+    const next = clone(old);
+    mutate(next);
+    const clean = Catalogue.normalise([next], CATS)[0];
+    if (!clean) return old;
+    state.products[state.products.indexOf(old)] = clean;
+    ui.picked.delete(old.id);
+    return clean;
   }
 
   let toastTimer;
@@ -45,121 +134,12 @@
     t.textContent = msg;
     t.classList.add("on");
     clearTimeout(toastTimer);
-    toastTimer = setTimeout(() => t.classList.remove("on"), 3500);
+    toastTimer = setTimeout(() => t.classList.remove("on"), 3200);
   }
 
-  /* ---------- Page shell ---------- */
-  function shell() {
-    let repo = { owner: "DaiWassim", repo: "wassim-hardware" };
-    try { repo = Object.assign(repo, JSON.parse(localStorage.getItem("wh-admin-repo")) || {}); } catch (e) { /* defaults */ }
-
-    root.innerHTML =
-      '<h1 class="admin-title">Shop admin</h1>' +
-      '<p class="lead">Add, change, hide and delete products. Your changes stay in this browser as a draft until you publish them.</p>' +
-
-      '<section class="admin-card" aria-labelledby="who-title"><h2 id="who-title">Who can change the live shop</h2>' +
-      "<p>Anyone can open this page, but it cannot change the live shop on its own. Publishing needs a GitHub token for the repository, and only its owner has one. Without a token, the most a visitor can do is edit a private draft in their own browser.</p>" +
-      "<p>Orders are not stored anywhere. The shop has no server, so there is no order list here. Put your email address under Shop settings and each order arrives as an email.</p></section>" +
-
-      '<section id="status" class="admin-status" aria-live="polite"></section>' +
-
-      '<section aria-labelledby="products-title"><div class="section-head"><h2 id="products-title">Products</h2><button type="button" class="btn small" id="add">Add a product</button></div>' +
-      '<form class="filters" id="admin-filters" role="search">' +
-      '<label>Search<input type="search" name="q" placeholder="Name or brand" autocomplete="off"></label>' +
-      '<label>Category<select name="cat"><option value="">All categories</option>' + CATS.map(c => '<option value="' + c.id + '">' + esc(c.name) + "</option>").join("") + "</select></label>" +
-      '<label class="check"><input type="checkbox" name="attention"> Only products that need attention</label></form>' +
-      '<p class="count" id="list-count" role="status"></p><ul class="rows" id="rows"></ul></section>' +
-
-      '<section class="admin-card" aria-labelledby="settings-title"><h2 id="settings-title">Shop settings</h2>' +
-      '<form id="settings-form" class="settings-form" novalidate>' +
-      '<label>Shop name<input name="name" maxlength="60" required></label>' +
-      '<label>Order email<input name="orderEmail" type="email" maxlength="120" placeholder="Leave empty to stay in demo mode"></label>' +
-      '<label>Prices last checked<input name="pricesChecked" maxlength="40" placeholder="e.g. 6 December 2026"></label>' +
-      '<p class="form-error" id="settings-error" role="alert"></p>' +
-      "<p>With an order email, checkout offers to send each order to you by email. Without one, checkout stays in demo mode and sends nothing.</p></form></section>" +
-
-      '<section class="admin-card" id="publish" aria-labelledby="publish-title"><h2 id="publish-title">Publish your changes</h2>' +
-      '<div class="admin-two">' +
-      "<div><h3>Publish from here</h3>" +
-      '<ol class="steps"><li><a href="https://github.com/settings/personal-access-tokens/new" target="_blank" rel="noopener">Create a fine-grained token on GitHub</a>.</li>' +
-      "<li>Give it access to only this repository, with Contents set to Read and write.</li>" +
-      "<li>Paste it below. It is used once for this publish and is never saved.</li></ol>" +
-      '<form id="publish-form" class="settings-form" autocomplete="off">' +
-      '<label>GitHub account<input name="owner" value="' + esc(repo.owner) + '" required pattern="[A-Za-z0-9\\-]+"></label>' +
-      '<label>Repository<input name="repo" value="' + esc(repo.repo) + '" required pattern="[A-Za-z0-9._\\-]+"></label>' +
-      '<label>Token<input name="token" type="password" autocomplete="off" spellcheck="false" required></label>' +
-      '<button class="btn" type="submit" id="publish-btn">Publish to GitHub</button>' +
-      '<p class="form-note" id="publish-msg" role="status"></p></form></div>' +
-      "<div><h3>Or download the file</h3>" +
-      "<p>Replace <code>assets/js/products.js</code> in the repository with this file, then commit and push it.</p>" +
-      '<div class="actions"><button type="button" class="btn ghost" id="download">Download products.js</button><button type="button" class="btn ghost" id="copy-file">Copy the file text</button></div>' +
-      '<details class="file-text"><summary>Show the file text</summary><textarea id="file-text" readonly rows="8" aria-label="Text of products.js"></textarea></details></div>' +
-      "</div></section>" +
-
-      '<dialog id="editor" aria-labelledby="editor-title"></dialog>';
-
-    const f = document.getElementById("settings-form");
-    f.name.value = state.shop.name; f.orderEmail.value = state.shop.orderEmail; f.pricesChecked.value = state.shop.pricesChecked;
-    f.addEventListener("submit", e => e.preventDefault());
-    f.addEventListener("change", saveSettings);
-
-    const filters = document.getElementById("admin-filters");
-    filters.addEventListener("submit", e => e.preventDefault());
-    filters.addEventListener("input", () => { ui.q = filters.q.value.trim().toLowerCase(); ui.cat = filters.cat.value; ui.attention = filters.attention.checked; paintList(); });
-
-    document.getElementById("add").addEventListener("click", () => openEditor(null));
-    document.getElementById("rows").addEventListener("click", rowClick);
-    document.getElementById("publish-form").addEventListener("submit", onPublish);
-    document.getElementById("download").addEventListener("click", download);
-    document.getElementById("copy-file").addEventListener("click", copyFile);
-    document.getElementById("status").addEventListener("click", statusClick);
-  }
-
-  /* ---------- Status ---------- */
-  function paintStatus() {
-    const c = changes();
-    const el = document.getElementById("status");
-    if (!c.total) {
-      el.className = "admin-status";
-      el.innerHTML = "<p><strong>No unpublished changes.</strong> The shop shows what is in products.js: " + published.products.length + " products.</p>";
-    } else {
-      const parts = [];
-      if (c.added) parts.push(c.added + " added");
-      if (c.changed) parts.push(c.changed + " changed");
-      if (c.removed) parts.push(c.removed + " removed");
-      if (c.shop) parts.push("shop settings changed");
-      el.className = "admin-status dirty";
-      el.innerHTML = "<p><strong>Unpublished changes:</strong> " + parts.join(", ") + ". Visitors cannot see them yet.</p>" +
-        '<p class="actions"><button type="button" class="btn small" data-act="preview">Preview in the shop</button>' +
-        '<a class="btn small ghost" href="#publish">Publish</a>' +
-        '<button type="button" class="btn small ghost" data-act="discard">Discard all changes</button></p>';
-    }
-    const pb = document.getElementById("publish-btn");
-    if (pb) pb.disabled = !c.total || publishing;
-    const ft = document.getElementById("file-text");
-    if (ft) ft.value = Catalogue.toSource(state.shop, CATS, state.products);
-  }
-  function statusClick(e) {
-    const b = e.target.closest("[data-act]");
-    if (!b) return;
-    if (b.dataset.act === "preview") {
-      Catalogue.draft.save({ shop: state.shop, products: state.products });
-      Catalogue.draft.setPreview(true);
-      window.open("index.html#/shop", "_blank");
-    }
-    if (b.dataset.act === "discard" && confirm("Discard every unpublished change and go back to the published shop?")) {
-      Catalogue.draft.clear();
-      state = { shop: clone(published.shop), products: clone(published.products) };
-      const f = document.getElementById("settings-form");
-      f.name.value = state.shop.name; f.orderEmail.value = state.shop.orderEmail; f.pricesChecked.value = state.shop.pricesChecked;
-      paintStatus(); paintList();
-      toast("Changes discarded");
-    }
-  }
-
-  /* ---------- Product list ---------- */
+  /* ---------- Product facts ---------- */
   function ageInDays(dateText) {
-    const t = Date.parse(String(dateText || "").replace(/^seen\s+/i, ""));
+    const t = Date.parse(String(dateText || ""));
     return isNaN(t) ? null : Math.floor((Date.now() - t) / 864e5);
   }
   function attention(p) {
@@ -167,71 +147,265 @@
     if (!p.photo) out.push("No photo");
     if (!p.source.url) out.push("No source link");
     const age = ageInDays(p.source.date);
-    if (age !== null && age > 30) out.push("Price checked " + age + " days ago");
     if (age === null) out.push("No price date");
+    else if (age > 30) out.push("Price checked " + age + " days ago");
     return out;
   }
-  const photoState = p => !p.photo ? "No photo" : p.photo.src ? "Own photo" : p.photo.exact ? "Exact photo" : "Stand-in photo";
+  const isShown = p => !p.hidden;
 
-  function paintList() {
-    const list = state.products.filter(p =>
-      (!ui.cat || p.category === ui.cat) &&
-      (!ui.q || (p.name + " " + p.brand).toLowerCase().indexOf(ui.q) >= 0) &&
-      (!ui.attention || attention(p).length));
-    document.getElementById("list-count").textContent = list.length + (list.length === 1 ? " product" : " products") +
-      (list.length !== state.products.length ? " of " + state.products.length : "");
-    document.getElementById("rows").innerHTML = list.length ? list.map(p => {
-      const flags = attention(p);
-      const pubProduct = published.products.find(x => x.id === p.id);
-      const tag = !pubProduct ? '<span class="tag used">New</span>' : JSON.stringify(pubProduct) !== JSON.stringify(p) ? '<span class="tag used">Changed</span>' : "";
-      return '<li class="row' + (p.hidden ? " is-hidden" : "") + '" data-id="' + esc(p.id) + '">' +
-        '<div class="row-name"><strong>' + esc(p.name) + "</strong><span>" + esc(p.brand) + ", " + esc(catName(p.category)) + (p.condition === "used" ? ", second-hand" : "") + "</span>" +
-        (flags.length ? '<span class="flags">' + esc(flags.join(". ")) + "</span>" : "") + "</div>" +
-        '<div class="row-price"><b class="price">' + money.format(p.price) + "</b><span>" + esc(p.source.date || "no date") + "</span></div>" +
-        '<div class="row-photo">' + photoState(p) + "</div>" +
-        '<div class="row-state">' + (p.hidden ? '<span class="tag">Hidden</span>' : '<span class="tag">Shown</span>') + tag + "</div>" +
-        '<div class="row-actions">' +
-        '<button type="button" class="btn small ghost" data-do="edit" aria-label="Edit ' + esc(p.name) + '">Edit</button>' +
-        '<button type="button" class="btn small ghost" data-do="toggle" aria-label="' + (p.hidden ? "Show " : "Hide ") + esc(p.name) + '">' + (p.hidden ? "Show" : "Hide") + "</button>" +
-        '<button type="button" class="btn small ghost" data-do="copy" aria-label="Make a copy of ' + esc(p.name) + '">Copy</button>' +
-        '<button type="button" class="btn small ghost danger" data-do="delete" aria-label="Delete ' + esc(p.name) + '">Delete</button></div></li>';
-    }).join("") : '<li class="empty-row">Nothing matches. Clear the search or add a product.</li>';
+  /* ---------- Screen ---------- */
+  function render() {
+    if (!session) return signInScreen();
+    root.innerHTML =
+      '<div class="app-head"><div><h1>Manage products</h1><p class="who">Signed in as <b>' + esc(session.login) + "</b> for " + esc(session.owner) + "/" + esc(session.repo) + "</p></div>" +
+      '<p class="actions"><a class="btn ghost small" href="index.html" target="_blank" rel="noopener">View the shop</a><button type="button" class="btn ghost small" id="signout">Sign out</button></p></div>' +
+      '<div class="stats" id="stats"></div>' +
+
+      '<section aria-labelledby="products-title"><div class="toolbar"><h2 id="products-title" class="visually-hidden">Products</h2>' +
+      '<form class="filters" id="admin-filters" role="search">' +
+      '<label>Search<input type="search" name="q" placeholder="Name or brand" autocomplete="off"></label>' +
+      '<label>Category<select name="cat"><option value="">All categories</option>' + CATS.map(c => '<option value="' + c.id + '">' + esc(c.name) + "</option>").join("") + "</select></label>" +
+      '<label>Show<select name="status"><option value="">Everything</option><option value="shown">Shown in the shop</option><option value="hidden">Hidden</option><option value="out">Sold out</option><option value="attention">Needs attention</option></select></label>' +
+      '<label>Sort<select name="sort"><option value="shop">Shop order</option><option value="name">Name</option><option value="low">Price, low to high</option><option value="high">Price, high to low</option><option value="old">Oldest price check first</option></select></label></form>' +
+      '<button type="button" class="btn" id="add">Add a product</button></div>' +
+      '<div class="bulk" id="bulk" hidden></div>' +
+      '<p class="count" id="list-count" role="status"></p>' +
+      '<div class="table-wrap"><table class="products"><thead><tr><th class="c-sel"><input type="checkbox" id="pick-all" aria-label="Select all products shown"></th><th>Product</th><th>Price</th><th>Price checked</th><th>Stock</th><th>In shop</th><th><span class="visually-hidden">Actions</span></th></tr></thead><tbody id="rows"></tbody></table></div></section>' +
+
+      '<details class="more"><summary>Shop settings</summary><form id="settings-form" class="stack" novalidate>' +
+      '<label>Shop name<input name="name" maxlength="60" required></label>' +
+      '<label>Order email<input name="orderEmail" type="email" maxlength="120" placeholder="Leave empty to stay in demo mode"></label>' +
+      '<label>Prices last checked<input name="pricesChecked" maxlength="40" placeholder="e.g. 6 December 2026"></label>' +
+      '<p class="form-error" id="settings-error" role="alert"></p>' +
+      "<p>With an order email, checkout lets customers send each order to you by email. Without one, checkout stays in demo mode and sends nothing. Orders are not stored on the site, because it has no server.</p></form></details>" +
+
+      '<details class="more"><summary>Other ways to publish</summary><p>Download the catalogue file and replace <code>assets/js/products.js</code> in the repository, then commit and push it.</p>' +
+      '<p class="actions"><button type="button" class="btn ghost small" id="download">Download products.js</button><button type="button" class="btn ghost small" id="copy-file">Copy the file text</button></p>' +
+      '<textarea id="file-text" readonly rows="8" aria-label="Text of products.js"></textarea></details>' +
+
+      '<div class="pubbar" id="pubbar" hidden role="region" aria-label="Publish changes"></div>' +
+      '<dialog id="editor" aria-labelledby="editor-title"></dialog>';
+
+    const sf = document.getElementById("settings-form");
+    sf.name.value = state.shop.name; sf.orderEmail.value = state.shop.orderEmail; sf.pricesChecked.value = state.shop.pricesChecked;
+    sf.addEventListener("submit", e => e.preventDefault());
+    sf.addEventListener("change", saveSettings);
+
+    const filters = document.getElementById("admin-filters");
+    filters.addEventListener("submit", e => e.preventDefault());
+    filters.addEventListener("input", () => { ui.q = filters.q.value.trim().toLowerCase(); ui.cat = filters.cat.value; ui.status = filters.status.value; ui.sort = filters.sort.value; paintTable(); });
+
+    document.getElementById("signout").addEventListener("click", () => signOut());
+    document.getElementById("add").addEventListener("click", () => openEditor(null));
+    document.getElementById("stats").addEventListener("click", e => {
+      const b = e.target.closest("[data-status]"); if (!b) return;
+      ui.status = ui.status === b.dataset.status ? "" : b.dataset.status;
+      filters.status.value = ui.status; paintStats(); paintTable();
+    });
+    const rows = document.getElementById("rows");
+    rows.addEventListener("click", rowClick);
+    rows.addEventListener("change", rowChange);
+    document.getElementById("pick-all").addEventListener("change", e => {
+      visible().forEach(p => { if (e.target.checked) ui.picked.add(p.id); else ui.picked.delete(p.id); });
+      paintTable();
+    });
+    document.getElementById("bulk").addEventListener("click", bulkClick);
+    document.getElementById("pubbar").addEventListener("click", barClick);
+    document.getElementById("download").addEventListener("click", download);
+    document.getElementById("copy-file").addEventListener("click", copyFile);
+    paintStats(); paintBar(); paintTable();
   }
 
-  function rowClick(e) {
-    const b = e.target.closest("[data-do]");
-    const li = e.target.closest("[data-id]");
-    if (!b || !li) return;
-    const p = state.products.find(x => x.id === li.dataset.id);
-    if (!p) return;
-    if (b.dataset.do === "edit") openEditor(p);
-    if (b.dataset.do === "copy") openEditor(p, true);
-    if (b.dataset.do === "toggle") {
-      p.hidden = !p.hidden || undefined;
-      if (!p.hidden) delete p.hidden;
-      persist();
-      toast(p.name + (p.hidden ? " is hidden from the shop" : " is shown in the shop"));
+  /* ---------- Numbers at the top ---------- */
+  function paintStats() {
+    const el = document.getElementById("stats"); if (!el) return;
+    const all = state.products;
+    const cards = [
+      ["", "Products", all.length, "all"],
+      ["shown", "In the shop", all.filter(isShown).length, "good"],
+      ["hidden", "Hidden", all.filter(p => p.hidden).length, ""],
+      ["out", "Sold out", all.filter(p => p.soldOut).length, "bad"],
+      ["attention", "Need attention", all.filter(p => attention(p).length).length, "warn"]
+    ];
+    el.innerHTML = cards.map(c => '<button type="button" class="stat ' + c[3] + (ui.status === c[0] && c[0] ? " on" : "") + '" data-status="' + c[0] + '"' + (c[0] ? ' aria-pressed="' + (ui.status === c[0]) + '"' : "") + "><b>" + c[2] + "</b><span>" + c[1] + "</span></button>").join("");
+    const ft = document.getElementById("file-text"); if (ft) ft.value = Catalogue.toSource(state.shop, CATS, state.products);
+  }
+
+  /* ---------- Publish bar ---------- */
+  function paintBar() {
+    const bar = document.getElementById("pubbar"); if (!bar) return;
+    const c = changes();
+    if (!c.total && !bar.dataset.msg) { bar.hidden = true; return; }
+    const parts = [];
+    if (c.added) parts.push(c.added + " added");
+    if (c.changed) parts.push(c.changed + " changed");
+    if (c.removed) parts.push(c.removed + " removed");
+    if (c.shop) parts.push("settings changed");
+    bar.hidden = false;
+    bar.innerHTML = (c.total
+      ? '<p class="pub-text"><strong>Not published yet:</strong> ' + parts.join(", ") + ".</p>" +
+        '<div class="pub-actions"><button type="button" class="btn ghost small" data-bar="preview">Preview</button>' +
+        '<button type="button" class="btn ghost small" data-bar="discard"' + (publishing ? " disabled" : "") + ">Discard</button>" +
+        '<button type="button" class="btn" data-bar="publish"' + (publishing ? " disabled" : "") + ">" + (publishing ? "Publishing..." : "Publish now") + "</button></div>"
+      : '<p class="pub-text"></p>') +
+      '<p class="pub-msg' + (bar.dataset.fail ? " failed" : "") + '" id="pub-msg" role="status">' + esc(bar.dataset.msg || "") + "</p>";
+  }
+  function barMsg(text, fail) {
+    const bar = document.getElementById("pubbar");
+    bar.dataset.msg = text; if (fail) bar.dataset.fail = "1"; else delete bar.dataset.fail;
+    if (!text) delete bar.dataset.msg;
+    paintBar();
+  }
+  function barClick(e) {
+    const b = e.target.closest("[data-bar]"); if (!b) return;
+    if (b.dataset.bar === "preview") {
+      Catalogue.draft.save({ shop: state.shop, products: state.products });
+      Catalogue.draft.setPreview(true);
+      window.open("index.html#/shop", "_blank");
     }
-    if (b.dataset.do === "delete" && confirm('Delete "' + p.name + '"? Until you publish, "Discard all changes" brings it back.')) {
-      state.products = state.products.filter(x => x !== p);
+    if (b.dataset.bar === "discard" && confirm("Discard every change that is not published and go back to the live shop?")) {
+      Catalogue.draft.clear();
+      state = { shop: clone(published.shop), products: clone(published.products) };
+      ui.picked.clear();
+      const sf = document.getElementById("settings-form");
+      sf.name.value = state.shop.name; sf.orderEmail.value = state.shop.orderEmail; sf.pricesChecked.value = state.shop.pricesChecked;
+      barMsg("");
+      paintStats(); paintTable();
+      toast("Changes discarded");
+    }
+    if (b.dataset.bar === "publish") publish();
+  }
+
+  /* ---------- The table ---------- */
+  function visible() {
+    let list = state.products.filter(p =>
+      (!ui.cat || p.category === ui.cat) &&
+      (!ui.q || (p.name + " " + p.brand).toLowerCase().indexOf(ui.q) >= 0) &&
+      (ui.status === "" || (ui.status === "shown" && isShown(p)) || (ui.status === "hidden" && p.hidden) || (ui.status === "out" && p.soldOut) || (ui.status === "attention" && attention(p).length)));
+    if (ui.sort === "name") list = list.slice().sort((a, b) => a.name.localeCompare(b.name));
+    if (ui.sort === "low") list = list.slice().sort((a, b) => a.price - b.price);
+    if (ui.sort === "high") list = list.slice().sort((a, b) => b.price - a.price);
+    if (ui.sort === "old") list = list.slice().sort((a, b) => (ageInDays(b.source.date) === null ? 1e9 : ageInDays(b.source.date)) - (ageInDays(a.source.date) === null ? 1e9 : ageInDays(a.source.date)));
+    return list;
+  }
+  const thumb = p => p.photo ? '<img src="' + esc(photoSrc(p, 160)) + '" alt="" loading="lazy" referrerpolicy="no-referrer">' : '<span class="nophoto soon"><span>No photo</span></span>';
+  const sw = (act, on, label) => '<button type="button" role="switch" class="switch" aria-checked="' + on + '" data-do="' + act + '"><i></i><span>' + label + "</span></button>";
+
+  function stateTag(p) {
+    const pub = published.products.find(x => x.id === p.id);
+    return !pub ? '<span class="tag used">New</span>' : JSON.stringify(pub) !== JSON.stringify(p) ? '<span class="tag used">Changed</span>' : "";
+  }
+  function agePart(p) {
+    const age = ageInDays(p.source.date);
+    return esc(p.source.date || "No date") + (age !== null && age > 30 ? '<small class="old">' + age + " days ago</small>" : "");
+  }
+  function paintTable() {
+    const body = document.getElementById("rows"); if (!body) return;
+    const list = visible();
+    document.getElementById("list-count").textContent = list.length + (list.length === 1 ? " product" : " products") + (list.length !== state.products.length ? " of " + state.products.length : "");
+    body.innerHTML = list.length ? list.map(p => {
+      const flags = attention(p);
+      return '<tr data-id="' + esc(p.id) + '"' + (p.hidden ? ' class="is-hidden"' : "") + ">" +
+        '<td class="c-sel"><input type="checkbox" data-pick aria-label="Select ' + esc(p.name) + '"' + (ui.picked.has(p.id) ? " checked" : "") + "></td>" +
+        '<td class="c-name"><div class="pcell"><span class="thumb">' + thumb(p) + '</span><span class="ptext"><strong>' + esc(p.name) + ' <span class="tagslot">' + stateTag(p) + "</span></strong><span>" + esc(p.brand) + ", " + esc(catName(p.category)) + (p.condition === "used" ? ", second-hand" : "") + "</span>" +
+        '<span class="flags">' + esc(flags.join(". ")) + "</span></span></div></td>" +
+        '<td class="c-price" data-label="Price"><label class="pricein"><span class="visually-hidden">Price of ' + esc(p.name) + ' in euros</span><span aria-hidden="true">€</span><input data-price type="number" inputmode="decimal" min="0.01" step="0.01" value="' + p.price + '"></label></td>' +
+        '<td class="c-date" data-label="Checked">' + agePart(p) + "</td>" +
+        '<td class="c-stock" data-label="Stock">' + sw("stock", !p.soldOut, p.soldOut ? "Sold out" : "In stock") + "</td>" +
+        '<td class="c-shop" data-label="In shop">' + sw("show", !p.hidden, p.hidden ? "Hidden" : "Shown") + "</td>" +
+        '<td class="c-actions"><button type="button" class="btn small ghost" data-do="edit" aria-label="Edit ' + esc(p.name) + '">Edit</button>' +
+        '<button type="button" class="btn small ghost" data-do="copy" aria-label="Make a copy of ' + esc(p.name) + '">Copy</button>' +
+        '<button type="button" class="btn small ghost danger" data-do="delete" aria-label="Delete ' + esc(p.name) + '">Delete</button></td></tr>';
+    }).join("") : '<tr><td colspan="7" class="empty-row">Nothing matches. Clear the search or add a product.</td></tr>';
+
+    const all = document.getElementById("pick-all");
+    all.checked = list.length > 0 && list.every(p => ui.picked.has(p.id));
+    paintBulk();
+  }
+  function paintBulk() {
+    const el = document.getElementById("bulk"), n = ui.picked.size;
+    el.hidden = !n;
+    el.innerHTML = n ? "<strong>" + n + (n === 1 ? " product" : " products") + " selected</strong>" +
+      '<button type="button" class="btn small ghost" data-bulk="show">Show in shop</button><button type="button" class="btn small ghost" data-bulk="hide">Hide</button>' +
+      '<button type="button" class="btn small ghost" data-bulk="in">Mark in stock</button><button type="button" class="btn small ghost" data-bulk="out">Mark sold out</button>' +
+      '<button type="button" class="btn small ghost danger" data-bulk="delete">Delete</button><button type="button" class="link" data-bulk="clear">Clear selection</button>' : "";
+  }
+  function bulkClick(e) {
+    const b = e.target.closest("[data-bulk]"); if (!b) return;
+    const act = b.dataset.bulk, picked = state.products.filter(p => ui.picked.has(p.id));
+    if (act === "clear") { ui.picked.clear(); return paintTable(); }
+    if (act === "delete") {
+      if (!confirm("Delete " + picked.length + (picked.length === 1 ? " product" : " products") + '? Until you publish, "Discard" brings them back.')) return;
+      state.products = state.products.filter(p => !ui.picked.has(p.id)); ui.picked.clear();
+      persist(); return toast("Deleted " + picked.length);
+    }
+    picked.forEach(p => setProduct(p, n => {
+      if (act === "hide") n.hidden = true;
+      if (act === "show") delete n.hidden;
+      if (act === "out") n.soldOut = true;
+      if (act === "in") delete n.soldOut;
+    }));
+    ui.picked.clear();
+    persist();
+    toast("Updated " + picked.length + (picked.length === 1 ? " product" : " products"));
+  }
+
+  function rowOf(el) { const tr = el.closest("tr[data-id]"); return tr && state.products.find(x => x.id === tr.dataset.id); }
+  function rowClick(e) {
+    const b = e.target.closest("[data-do]"); const p = rowOf(e.target);
+    if (!b || !p) return;
+    const act = b.dataset.do;
+    if (act === "edit") openEditor(p);
+    if (act === "copy") openEditor(p, true);
+    if (act === "stock" || act === "show") {
+      const next = setProduct(p, n => {
+        if (act === "stock") { if (n.soldOut) delete n.soldOut; else n.soldOut = true; }
+        else { if (n.hidden) delete n.hidden; else n.hidden = true; }
+      });
       persist();
-      toast("Deleted " + p.name);
+      const again = document.querySelector('tr[data-id="' + CSS.escape(next.id) + '"] [data-do="' + act + '"]'); if (again) again.focus();
+      toast(next.name + (act === "stock" ? (next.soldOut ? " is sold out" : " is back in stock") : (next.hidden ? " is hidden from the shop" : " is shown in the shop")));
+    }
+    if (act === "delete" && confirm('Delete "' + p.name + '"? Until you publish, "Discard" brings it back.')) {
+      state.products = state.products.filter(x => x !== p); ui.picked.delete(p.id);
+      persist(); toast("Deleted " + p.name);
       document.getElementById("add").focus();
+    }
+  }
+  function rowChange(e) {
+    const tr = e.target.closest("tr[data-id]"), p = rowOf(e.target);
+    if (!p) return;
+    if (e.target.matches("[data-pick]")) {
+      if (e.target.checked) ui.picked.add(p.id); else ui.picked.delete(p.id);
+      document.getElementById("pick-all").checked = visible().every(x => ui.picked.has(x.id));
+      return paintBulk();
+    }
+    if (e.target.matches("[data-price]")) {
+      const v = Number(e.target.value);
+      if (!(v > 0) || v >= 1e6) { e.target.value = p.price; return toast("Enter a price above zero"); }
+      if (Math.round(v * 100) === Math.round(p.price * 100)) return;
+      const next = setProduct(p, n => { n.price = v; n.source = Object.assign({}, n.source, { date: today() }); });
+      /* Only the cells that changed are redrawn, so focus stays where the Tab key sent it. */
+      tr.querySelector(".c-date").innerHTML = agePart(next);
+      tr.querySelector(".flags").textContent = attention(next).join(". ");
+      tr.querySelector(".tagslot").innerHTML = stateTag(next);
+      e.target.value = next.price;
+      paintStats(); paintBar();
+      Catalogue.draft.save({ shop: state.shop, products: state.products });
+      toast(next.name + " is now " + money.format(next.price) + ". Price date set to today.");
+      if (!changes().total) Catalogue.draft.clear();
     }
   }
 
   /* ---------- Settings ---------- */
   function saveSettings() {
-    const f = document.getElementById("settings-form");
-    const err = document.getElementById("settings-error");
+    const f = document.getElementById("settings-form"), err = document.getElementById("settings-error");
     const email = f.orderEmail.value.trim();
     const next = Catalogue.normaliseShop({ name: f.name.value, orderEmail: email, pricesChecked: f.pricesChecked.value }, SHOP);
     if (email && !next.orderEmail) { err.textContent = "That email address does not look right, so it was not saved."; return; }
     err.textContent = "";
-    state.shop = next;
-    f.name.value = next.name;
-    persist();
-    toast("Settings saved to your draft");
+    state.shop = next; f.name.value = next.name;
+    persist(); toast("Settings saved to your draft");
   }
 
   /* ---------- Editor ---------- */
@@ -242,23 +416,24 @@
     return id;
   }
   const specsText = p => (p.specs || []).map(s => s[0] + ": " + s[1]).join("\n");
-  const field = (name, label, value, attrs) => '<label>' + label + '<input name="' + name + '" value="' + esc(value) + '" ' + (attrs || "") + "></label>";
+  const field = (name, label, value, attrs) => "<label>" + label + '<input name="' + name + '" value="' + esc(value) + '" ' + (attrs || "") + "></label>";
 
   function openEditor(p, asCopy) {
     const isNew = !p || asCopy;
     const base = p ? clone(p) : { category: "gpu", condition: "new", brand: "", name: "", price: "", summary: "", specs: [], source: { label: "", url: "", date: today(), note: "" }, photo: null };
-    if (asCopy) { base.name = base.name + " (copy)"; delete base.hidden; base.source.date = today(); }
+    if (asCopy) { base.name = base.name + " (copy)"; delete base.hidden; delete base.soldOut; base.source.date = today(); }
     const ph = base.photo || {};
     const dlg = document.getElementById("editor");
     dlg.innerHTML =
       '<form id="editor-form" novalidate><div class="dlg-head"><h2 id="editor-title">' + (isNew ? "Add a product" : "Edit " + esc(p.name)) + '</h2><button type="button" class="link" id="editor-close">Close</button></div>' +
       '<p class="form-error" id="editor-error" role="alert"></p>' +
-      '<div class="dlg-grid">' +
+      '<div class="dlg-cols"><div class="dlg-fields"><div class="dlg-grid">' +
       field("name", "Product name", base.name, 'required maxlength="140"') +
       field("brand", "Brand", base.brand, 'maxlength="60"') +
       '<label>Category<select name="category">' + CATS.map(c => '<option value="' + c.id + '"' + (c.id === base.category ? " selected" : "") + ">" + esc(c.one) + "</option>").join("") + "</select></label>" +
       '<label>Condition<select name="condition"><option value="new"' + (base.condition === "new" ? " selected" : "") + '>New</option><option value="used"' + (base.condition === "used" ? " selected" : "") + ">Second-hand</option></select></label>" +
       field("price", "Price in euros, VAT included", base.price, 'type="number" inputmode="decimal" min="0.01" step="0.01" required') +
+      '<div class="switches"><label class="check"><input type="checkbox" name="shown"' + (base.hidden ? "" : " checked") + '> Show in the shop</label><label class="check"><input type="checkbox" name="soldout"' + (base.soldOut ? " checked" : "") + "> Sold out</label></div>" +
       '<label class="wide">Summary<textarea name="summary" rows="3" maxlength="700">' + esc(base.summary) + "</textarea></label>" +
       '<label class="wide">Specifications, one per line as Label: value<textarea name="specs" rows="5" placeholder="Memory: 16 GB GDDR7">' + esc(specsText(base)) + "</textarea></label>" +
 
@@ -290,13 +465,17 @@
       '<label class="check wide"><input type="checkbox" name="exact"' + (ph.exact ? " checked" : "") + "> The photo shows this exact product</label>" +
       field("shows", "If not, what does it show?", ph.shows || "", 'maxlength="160" placeholder="a similar card from another maker"') +
       '<p class="form-note wide">Leave both photo fields empty to show a &ldquo;Photo coming&rdquo; tile. Only use pictures you are allowed to show.</p>' +
-      "</div></fieldset></div>" +
-      '<p class="actions dlg-actions"><button class="btn" type="submit">' + (isNew ? "Add to the shop draft" : "Save changes") + '</button><button class="btn ghost" type="button" id="editor-cancel">Cancel</button></p></form>';
+      "</div></fieldset></div></div>" +
+      '<aside class="dlg-preview" aria-label="Preview of the product card"><p class="preview-title">How it looks in the shop</p><div id="card-preview"></div></aside></div>' +
+      '<p class="actions dlg-actions"><button class="btn" type="submit">' + (isNew ? "Add to the draft" : "Save changes") + '</button><button class="btn ghost" type="button" id="editor-cancel">Cancel</button></p></form>';
 
     const form = document.getElementById("editor-form");
     const sync = () => dlg.querySelectorAll("[data-for]").forEach(fs => { fs.hidden = fs.dataset.for !== form.category.value; });
     form.category.addEventListener("change", sync);
     sync();
+    const preview = () => paintPreview(form);
+    form.addEventListener("input", preview); form.addEventListener("change", preview);
+    preview();
     const close = () => { if (dlg.open) dlg.close(); };
     document.getElementById("editor-close").addEventListener("click", close);
     document.getElementById("editor-cancel").addEventListener("click", close);
@@ -304,6 +483,27 @@
     if (typeof dlg.showModal === "function") dlg.showModal(); else dlg.setAttribute("open", "");
     form.name.focus();
   }
+
+  /* The card as a customer will see it, redrawn while you type. */
+  function paintPreview(form) {
+    const v = n => form.elements[n].value.trim();
+    const price = Number(v("price")), file = Catalogue.commonsName(v("photofile")), own = Catalogue.imageSrc(v("photosrc"));
+    const url = own || (file ? commons(file, 480) : "");
+    const exact = form.elements.exact.checked, out = form.elements.soldout.checked, hidden = !form.elements.shown.checked;
+    document.getElementById("card-preview").innerHTML =
+      '<article class="item"><div class="item-photo">' + (url ? '<img src="' + esc(url) + '" alt="" referrerpolicy="no-referrer">' : '<span class="nophoto soon"><b>' + esc(v("brand") || "Brand") + "</b><span>Photo coming</span></span>") +
+      (url && !exact ? '<span class="standin">Stand-in photo</span>' : "") + (out ? '<span class="soldout">Sold out</span>' : "") + "</div>" +
+      '<div class="item-body"><p class="item-meta"><span class="tag' + (v("condition") === "used" ? " used" : "") + '">' + (v("condition") === "used" ? "Second-hand" : "New") + "</span><span>" + esc(catName(v("category"))) + "</span></p>" +
+      "<h3>" + esc(v("name") || "Product name") + '</h3><div class="item-buy"><strong class="price">' + (price > 0 ? money.format(price) : "€0.00") + "</strong>" +
+      '<button type="button" class="btn small" tabindex="-1"' + (out ? " disabled" : "") + ">" + (out ? "Sold out" : "Add to cart") + "</button></div></div></article>" +
+      (hidden ? '<p class="preview-note">Hidden: customers will not see this product.</p>' : "");
+  }
+  /* A wrong photo name shows up here at once instead of after publishing. */
+  document.addEventListener("error", e => {
+    const el = e.target;
+    if (!el || el.tagName !== "IMG" || !el.closest("#card-preview")) return;
+    el.replaceWith(Object.assign(document.createElement("span"), { className: "nophoto", textContent: "That photo could not be loaded" }));
+  }, true);
 
   function submitEditor(form, existing, close) {
     const err = document.getElementById("editor-error");
@@ -345,13 +545,14 @@
       photo: photo,
       gallery: existing && existing.photo && photo && existing.photo.file === photo.file ? existing.gallery || [] : []
     };
-    if (existing && existing.hidden) p.hidden = true;
+    if (!form.elements.shown.checked) p.hidden = true;
+    if (form.elements.soldout.checked) p.soldOut = true;
     const num = n => { const x = Number(v(n)); return x > 0 ? x : undefined; };
-    if (category === "gpu") { Object.assign(p, { short: v("short"), vram: v("vram"), power: num("power"), psuNeed: num("psuNeed") }); }
-    if (category === "cpu") { Object.assign(p, { socket: v("cpusocket"), power: num("cpupower") }); }
-    if (category === "motherboard") { Object.assign(p, { socket: v("mbsocket"), ramType: v("mbram") }); }
-    if (category === "memory") { p.ramType = v("ramram"); }
-    if (category === "psu") { p.watts = num("watts"); }
+    if (category === "gpu") Object.assign(p, { short: v("short"), vram: v("vram"), power: num("power"), psuNeed: num("psuNeed") });
+    if (category === "cpu") Object.assign(p, { socket: v("cpusocket"), power: num("cpupower") });
+    if (category === "motherboard") Object.assign(p, { socket: v("mbsocket"), ramType: v("mbram") });
+    if (category === "memory") p.ramType = v("ramram");
+    if (category === "psu") p.watts = num("watts");
 
     const clean = Catalogue.normalise([p], CATS)[0];
     if (!clean) return fail("Something in the form could not be saved. Check the name, category and price.");
@@ -369,95 +570,70 @@
   }
 
   /* ---------- Publishing ---------- */
-  let publishing = false;
   const fileText = () => Catalogue.toSource(state.shop, CATS, state.products);
-
   function download() {
     const blob = new Blob([fileText()], { type: "text/javascript" });
     const a = document.createElement("a");
     a.href = URL.createObjectURL(blob);
     a.download = "products.js";
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
+    document.body.appendChild(a); a.click(); a.remove();
     setTimeout(() => URL.revokeObjectURL(a.href), 1000);
   }
   function copyFile() {
-    const text = fileText();
-    const show = () => { const d = document.querySelector(".file-text"); d.open = true; document.getElementById("file-text").select(); toast("Select the text and copy it"); };
+    const show = () => { const t = document.getElementById("file-text"); t.closest("details").open = true; t.select(); toast("Select the text and copy it"); };
     if (!navigator.clipboard) return show();
-    navigator.clipboard.writeText(text).then(() => toast("File text copied"), show);
+    navigator.clipboard.writeText(fileText()).then(() => toast("File text copied"), show);
   }
-
   function toBase64(text) {
     const bytes = new TextEncoder().encode(text);
     let bin = "";
     for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
     return btoa(bin);
   }
-  function explain(status) {
-    if (status === 401) return "GitHub did not accept the token. Check that you copied all of it and that it has not expired.";
-    if (status === 403) return "This token is not allowed to write to the repository. It needs Contents set to Read and write.";
-    if (status === 404) return "GitHub cannot find that repository or file, or the token has no access to it.";
-    return "GitHub answered with an error (" + status + ").";
-  }
 
-  async function putFile(owner, repo, token, branch, content, message) {
-    const base = "https://api.github.com/repos/" + encodeURIComponent(owner) + "/" + encodeURIComponent(repo) + "/contents/assets/js/products.js";
-    const headers = { Authorization: "Bearer " + token, Accept: "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28" };
+  async function putFile(branch, content, message) {
+    const base = "/repos/" + encodeURIComponent(session.owner) + "/" + encodeURIComponent(session.repo) + "/contents/assets/js/products.js";
     for (let attempt = 0; attempt < 2; attempt++) {
-      const get = await fetch(base + "?ref=" + encodeURIComponent(branch), { headers: headers });
-      if (!get.ok) throw new Error("On " + branch + ": " + explain(get.status));
+      const get = await api(base + "?ref=" + encodeURIComponent(branch), session.token);
+      if (!get.ok) { const e = new Error("On " + branch + ": " + explain(get.status)); e.status = get.status; throw e; }
       const current = await get.json();
-      if (String(current.content || "").replace(/\s+/g, "") === content) return "unchanged";
-      const put = await fetch(base, {
-        method: "PUT", headers: Object.assign({ "Content-Type": "application/json" }, headers),
+      if (String(current.content || "").replace(/\s+/g, "") === content) return "already up to date";
+      const put = await api(base, session.token, {
+        method: "PUT", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ message: message, content: content, sha: current.sha, branch: branch })
       });
       if (put.ok) return "updated";
       if ((put.status === 409 || put.status === 422) && attempt === 0) continue; /* the file moved on: fetch it again */
-      throw new Error("On " + branch + ": " + explain(put.status));
+      const e = new Error("On " + branch + ": " + explain(put.status)); e.status = put.status; throw e;
     }
     throw new Error("On " + branch + ": the file kept changing while saving. Try again.");
   }
 
-  async function onPublish(e) {
-    e.preventDefault();
-    const form = e.currentTarget;
-    const msg = document.getElementById("publish-msg");
-    if (publishing || !changes().total) return;
-    if (!form.reportValidity()) return;
-    const owner = form.owner.value.trim(), repo = form.repo.value.trim(), token = form.token.value.trim();
-    try { localStorage.setItem("wh-admin-repo", JSON.stringify({ owner: owner, repo: repo })); } catch (x) { /* not important */ }
-    publishing = true;
-    form.classList.remove("failed");
-    paintStatus();
-    const count = state.products.filter(p => !p.hidden).length;
+  async function publish() {
+    if (publishing || !changes().total || !session) return;
+    publishing = true; paintBar();
+    const count = state.products.filter(isShown).length;
     const message = "Update the catalogue from the admin page (" + count + " products shown)";
     const content = toBase64(fileText());
     const done = [];
     try {
       for (const branch of ["main", "gh-pages"]) {
-        msg.textContent = "Publishing to " + branch + "...";
-        done.push(branch + ": " + await putFile(owner, repo, token, branch, content, message));
+        barMsg("Publishing to " + branch + "...");
+        done.push(branch + " " + await putFile(branch, content, message));
       }
       published.shop = clone(state.shop);
       published.products = clone(state.products);
       Catalogue.draft.clear();
-      form.token.value = "";
-      msg.textContent = "Published (" + done.join(", ") + "). The live shop updates in about a minute. Reload it to see the change.";
-    } catch (x) {
-      form.classList.add("failed");
-      msg.textContent = (x instanceof TypeError ? "Could not reach GitHub. Check your connection and try again." : x.message) +
-        (done.length ? " Already done: " + done.join(", ") + "." : "");
-    } finally {
       publishing = false;
-      paintStatus();
-      paintList();
+      barMsg("Published: " + done.join(", ") + ". The live shop updates in about a minute.");
+      paintStats(); paintTable();
+      setTimeout(() => { if (!publishing && !changes().total) barMsg(""); }, 12000);
+    } catch (x) {
+      publishing = false;
+      if (x.status === 401) return signOut("GitHub did not accept the token any more, so you were signed out. Your changes are still saved as a draft.");
+      barMsg((x instanceof TypeError ? "Could not reach GitHub. Check your connection and try again." : x.message) + (done.length ? " Already done: " + done.join(", ") + "." : ""), true);
     }
   }
 
-  shell();
-  paintStatus();
-  paintList();
+  render();
 })();
